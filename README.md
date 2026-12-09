@@ -53,3 +53,7 @@ All data lives in the browser's `localStorage` under these keys:
 - `3dcost.energy`
 
 Clearing site data deletes it, so export a CSV backup now and then.
+
+## License
+
+[MIT](LICENSE)
