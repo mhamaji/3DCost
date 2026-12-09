@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3DCost</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 16px; }
+  h1 { font-size: 1.5rem; }
+  h2 { font-size: 1.25rem; }
+  h3 { font-size: 1.05rem; }
+  summary { cursor: pointer; padding: .5rem 0; }
+  .row { margin: 0 0 1rem; padding: .75rem 1rem; min-width: 0; }
+  .row-footer { display: flex; justify-content: space-between; align-items: center; }
+  #add-row { width: 100%; }
+  .dimensions { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: end; }
+  #hint, #scaled-detail, #portion-detail { display: block; white-space: pre-line; }
+  .three { grid-template-columns: repeat(3, 1fr); }
+  .three label { min-width: 0; }
+  .alternative { margin-top: 1rem; padding-left: .75rem; border-left: 3px solid #8888; }
+  .add-alternative { width: 100%; margin-top: 1rem; }
+  .row-footer { gap: .75rem; }
+  [data-field="alt-cost"] { white-space: pre-line; font-size: .875rem; }
+  main { display: grid; gap: 0 2.5rem; max-width: 24rem; margin: 0 auto; }
+  main > * { min-width: 0; }
+  /* On narrow screens: settings, then the form, then the saved list. */
+  #backup-status { flex-basis: 100%; margin: 0; font-size: .875rem; overflow-wrap: anywhere; }
+  #backup-status:empty { display: none; }
+  [hidden] { display: none !important; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; }
+  aside { display: contents; }
+  .editor { order: 1; }
+  .saved { order: 2; }
+  @media (min-width: 48rem) {
+    main { grid-template-columns: minmax(0, 20rem) minmax(0, 24rem); max-width: none; justify-content: center; align-items: start; }
+    header { grid-column: 1 / -1; }
+    aside { display: block; }
+  }
+  #estimates { list-style: none; padding: 0; }
+  .estimate { border: 1px solid #8888; padding: .75rem 1rem; margin-bottom: 1rem; overflow-wrap: anywhere; }
+  .estimate[aria-current="true"] { border-color: #0075ff; box-shadow: inset 0 0 0 1px #0075ff; }
+  .estimate small { display: block; white-space: pre-line; margin-bottom: .5rem; }
+  .total { margin-top: 1.5rem; }
+  label { display: block; margin-bottom: 1rem; }
+  input, select { display: block; box-sizing: border-box; width: 100%; margin-top: .25rem; padding: .6rem; font: inherit; }
+  .actions { display: flex; gap: .5rem; }
+  button { padding: .6rem 1rem; font: inherit; cursor: pointer; }
+  button:disabled { cursor: default; }
+  #save, #save-estimate { flex: 1; }
+  #status, #estimate-status { min-height: 1.5em; margin: .25rem 0 1rem; font-size: .875rem; }
+  .scale { margin-top: 1.5rem; }
+  input[type="range"] { padding: 0; }
+  output { display: block; font-size: 2.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  summary { font-size: 1.25rem; font-weight: 700; margin: 1rem 0 .5rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>3DCost</h1>
+    <div class="actions">
+      <button type="button" id="import">Importar CSV</button>
+      <button type="button" id="export">Exportar CSV</button>
+    </div>
+    <input type="file" id="import-file" accept=".csv,text/csv" aria-label="Arquivo CSV" hidden>
+    <p id="backup-status" role="status"></p>
+  </header>
+
+  <aside>
+    <div class="settings">
+      <details id="manager">
+        <summary>Gerenciar filamentos</summary>
+        <form id="filament-form">
+          <label>Filamentos salvos
+            <select name="filament"></select>
+          </label>
+          <label>Nome do filamento
+            <input name="name" type="text" maxlength="60" placeholder="ex.: PLA Preto" autocomplete="off">
+          </label>
+          <label>Preço do carretel (R$)
+            <input name="price" type="number" inputmode="decimal" min="0" step="any" placeholder="ex.: 100">
+          </label>
+          <label>Peso do carretel (g)
+            <input name="weight" type="number" inputmode="decimal" min="0" step="any" value="1000">
+          </label>
+          <div class="actions">
+            <button type="submit" id="save">Salvar filamento</button>
+            <button type="button" id="remove">Excluir</button>
+          </div>
+          <p id="status" role="status"></p>
+        </form>
+      </details>
+
+      <details id="energy">
+        <summary>Energia</summary>
+        <form id="energy-form">
+          <div class="dimensions">
+            <label>Preço do kWh (R$)
+              <input name="kwhPrice" type="number" inputmode="decimal" min="0" step="any" placeholder="ex.: 0,95">
+            </label>
+            <label>Potência média (W)
+              <input name="watts" type="number" inputmode="decimal" min="0" step="any" placeholder="ex.: 120">
+            </label>
+          </div>
+          <small id="energy-status" role="status"></small>
+        </form>
+      </details>
+    </div>
+
+    <section class="saved">
+      <h2>Modelos salvos</h2>
+      <p id="no-estimates">Nenhuma estimativa salva.</p>
+      <ul id="estimates"></ul>
+    </section>
+  </aside>
+
+
+  <div class="editor">
+  <h2>Custo da impressão</h2>
+  <form id="estimate-form">
+    <h3 id="estimate-title" tabindex="-1">Nova estimativa</h3>
+    <label>Nome do modelo
+      <input name="model" type="text" maxlength="80" placeholder="ex.: Vaso geométrico" autocomplete="off">
+    </label>
+    <div class="dimensions three">
+      <label>Largura (mm)
+        <input name="width" type="number" inputmode="decimal" min="0" step="any" placeholder="ex.: 120">
+      </label>
+      <label>Comprimento (mm)
+        <input name="modelLength" type="number" inputmode="decimal" min="0" step="any" placeholder="ex.: 80">
+      </label>
+      <label>Altura (mm)
+        <input name="modelHeight" type="number" inputmode="decimal" min="0" step="any" placeholder="ex.: 150">
+      </label>
+    </div>
+
+    <fieldset class="row">
+      <legend>Tempo de impressão</legend>
+      <div class="dimensions">
+        <label>Horas
+          <input name="hours" type="number" inputmode="numeric" min="0" step="any" placeholder="ex.: 3">
+        </label>
+        <label>Minutos
+          <input name="minutes" type="number" inputmode="numeric" min="0" step="any" placeholder="ex.: 30">
+        </label>
+      </div>
+    </fieldset>
+
+    <h3>Filamentos usados</h3>
+    <div id="rows"></div>
+    <button type="button" id="add-row">+ Adicionar filamento</button>
+
+    <div class="total">Custo total</div>
+    <output id="result">–</output>
+    <small id="hint"></small>
+
+    <label class="scale">Porcentagem: <span id="percent">100%</span>
+      <input name="scale" type="range" min="1" max="100" step="1" value="100">
+    </label>
+    <div>Pela escala da impressão</div>
+    <output id="scaled-result">–</output>
+    <small id="scaled-detail"></small>
+
+    <div class="total">Pela porcentagem do filamento</div>
+    <output id="portion-result">–</output>
+    <small id="portion-detail"></small>
+
+    <div class="actions total">
+      <button type="button" id="save-estimate">Salvar estimativa</button>
+      <button type="button" id="new-estimate">Nova</button>
+    </div>
+    <p id="estimate-status" role="status"></p>
+  </form>
+  </div>
+
+  <template id="estimate-template">
+    <li class="estimate">
+      <strong data-field="model"></strong>
+      <div data-field="cost"></div>
+      <small data-field="details"></small>
+      <div class="actions">
+        <button type="button" data-action="open">Abrir</button>
+        <button type="button" data-action="delete">Excluir</button>
+      </div>
+    </li>
+  </template>
+
+  <template id="row-template">
+    <fieldset class="row">
+      <legend></legend>
+      <label>Filamento
+        <select data-field="filament"></select>
+      </label>
+      <label>Filamento usado (g)
+        <input data-field="grams" type="number" inputmode="decimal" min="0" step="any" placeholder="ex.: 45">
+      </label>
+      <div class="row-footer">
+        <span>Custo: <strong data-field="cost">–</strong></span>
+        <button type="button" data-action="remove-row">Remover</button>
+      </div>
+      <div data-field="alternatives"></div>
+      <button type="button" class="add-alternative" data-action="add-alternative">+ Filamento alternativo</button>
+    </fieldset>
+  </template>
+
+  <template id="alternative-template">
+    <div class="alternative">
+      <label>Filamento alternativo
+        <select data-field="alt-filament"></select>
+      </label>
+      <label>Gramas (vazio = iguais ao principal)
+        <input data-field="alt-grams" type="number" inputmode="decimal" min="0" step="any">
+      </label>
+      <div class="row-footer">
+        <span data-field="alt-cost">–</span>
+        <button type="button" data-action="remove-alternative">Remover</button>
+      </div>
+    </div>
+  </template>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
