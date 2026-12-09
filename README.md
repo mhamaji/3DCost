@@ -4,6 +4,8 @@ A small, dependency-free web app for estimating the cost of 3D prints: filament 
 
 The interface is in Brazilian Portuguese and prices are in R$.
 
+**Live app:** https://mhamaji.github.io/3DCost/
+
 ## Features
 
 - **Filament library**: save each filament with its spool price and spool weight. The app works out the cost per gram.
