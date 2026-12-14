@@ -125,6 +125,28 @@ function parseList(json, isValid, normalize = (item) => item) {
   }
 }
 
+// Records this version can't read may come from a newer one (another tab, or
+// a deploy the browser hasn't picked up yet). Writing back only `list` would
+// delete them, so they are kept as they are, unless `list` holds the same id.
+function keepUnreadable(json, list, isValid, normalize = (item) => item) {
+  let stored;
+  try {
+    stored = JSON.parse(json);
+  } catch {
+    return list;
+  }
+  if (!Array.isArray(stored)) return list;
+  const unreadable = stored.filter((item) => !isValid(normalize(item))
+    && !list.some(({ id }) => item?.id !== undefined && id === item.id));
+  return [...list, ...unreadable];
+}
+
+// Versions before plates only read `items`, and drop estimates without it.
+// The flat copy keeps plate estimates alive if one of them saves.
+function withLegacyItems(saved) {
+  return { ...saved, items: estimateItems(saved) };
+}
+
 function upsert(list, item) {
   const exists = list.some(({ id }) => id === item.id);
   return exists
@@ -387,8 +409,19 @@ if (typeof document !== 'undefined') {
       return false;
     }
   };
-  const store = (list) => write(STORAGE_KEY, list, status);
-  const storeEstimates = (list) => write(ESTIMATES_KEY, list, estimateStatus);
+  const stored = (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  };
+  const filamentsToStore = (list) => keepUnreadable(stored(STORAGE_KEY), list, isFilament);
+  const estimatesToStore = (list) => keepUnreadable(
+    stored(ESTIMATES_KEY), list.map(withLegacyItems), isEstimate, normalizeEstimate,
+  );
+  const store = (list) => write(STORAGE_KEY, filamentsToStore(list), status);
+  const storeEstimates = (list) => write(ESTIMATES_KEY, estimatesToStore(list), estimateStatus);
 
   const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -961,8 +994,8 @@ if (typeof document !== 'undefined') {
     if (!confirm(question)) return;
 
     storeAll([
-      [STORAGE_KEY, filaments.reduce(upsert, load())],
-      [ESTIMATES_KEY, estimates.reduce(upsert, loadEstimates())],
+      [STORAGE_KEY, filamentsToStore(filaments.reduce(upsert, load()))],
+      [ESTIMATES_KEY, estimatesToStore(estimates.reduce(upsert, loadEstimates()))],
       ...(hasEnergy ? [[ENERGY_KEY, {
         kwhPrice: energy.kwhPrice ?? kwhInput.valueAsNumber,
         watts: energy.watts ?? wattsInput.valueAsNumber,
@@ -1011,4 +1044,4 @@ if (typeof document !== 'undefined') {
   showEstimate(null);
 }
 
-if (typeof module !== 'undefined') module.exports = { filamentCost, scaledGrams, portionGrams, energyCost, addEnergy, estimate, withAlternative, parseList, isFilament, isEstimate, normalizeEstimate, estimateItems, upsert, toCsvRecords, toCsv, fromCsv };
+if (typeof module !== 'undefined') module.exports = { filamentCost, scaledGrams, portionGrams, energyCost, addEnergy, estimate, withAlternative, parseList, isFilament, isEstimate, normalizeEstimate, estimateItems, keepUnreadable, withLegacyItems, upsert, toCsvRecords, toCsv, fromCsv };
