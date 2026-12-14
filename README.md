@@ -11,6 +11,7 @@ The interface is in Brazilian Portuguese and prices are in R$.
 - **Filament library**: save each filament with its spool price and spool weight. The app works out the cost per gram.
 - **Energy cost**: set your price per kWh and your printer's average power draw (W). The print time then adds an energy cost.
 - **Multi-filament prints**: add one row per filament, each with the grams it uses.
+- **Multiple plates**: split a model into plates, each with its own print time and filaments. The model's cost adds up every plate, and each plate shows its own subtotal. Estimates and backups made before plates existed open as a single plate.
 - **Alternative filaments**: compare what a print would cost with a different filament on any row. Leave the grams blank to reuse the row's grams.
 - **Scaling estimates**, set with the percentage slider:
   - *By print scale*: grams × scale³, since volume grows with the cube of the scale. This is a rough estimate, because wall thickness doesn't scale.
@@ -24,7 +25,7 @@ The interface is in Brazilian Portuguese and prices are in R$.
 ```
 filament cost = (spool price / spool weight) × grams used
 energy cost   = (watts / 1000) × (minutes / 60) × kWh price
-total         = Σ filament costs + energy cost
+total         = Σ over plates (Σ filament costs + energy cost)
 ```
 
 ## Running locally

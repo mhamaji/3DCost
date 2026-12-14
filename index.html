@@ -13,7 +13,11 @@
   summary { cursor: pointer; padding: .5rem 0; }
   .row { margin: 0 0 1rem; padding: .75rem 1rem; min-width: 0; }
   .row-footer { display: flex; justify-content: space-between; align-items: center; }
-  #add-row { width: 100%; }
+  .add-row, #add-plate { width: 100%; }
+  .plate { margin: 0 0 1rem; padding: .75rem 1rem; min-width: 0; border: 2px solid #8888; }
+  .plate > legend { font-weight: 700; }
+  .plate-footer { margin-top: 1rem; }
+  h4 { font-size: 1rem; margin: 0 0 .5rem; }
   .dimensions { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: end; }
   #hint, #scaled-detail, #portion-detail { display: block; white-space: pre-line; }
   .three { grid-template-columns: repeat(3, 1fr); }
@@ -135,21 +139,8 @@
       </label>
     </div>
 
-    <fieldset class="row">
-      <legend>Tempo de impressão</legend>
-      <div class="dimensions">
-        <label>Horas
-          <input name="hours" type="number" inputmode="numeric" min="0" step="any" placeholder="ex.: 3">
-        </label>
-        <label>Minutos
-          <input name="minutes" type="number" inputmode="numeric" min="0" step="any" placeholder="ex.: 30">
-        </label>
-      </div>
-    </fieldset>
-
-    <h3>Filamentos usados</h3>
-    <div id="rows"></div>
-    <button type="button" id="add-row">+ Adicionar filamento</button>
+    <div id="plates"></div>
+    <button type="button" id="add-plate">+ Adicionar placa</button>
 
     <div class="total">Custo total</div>
     <output id="result">–</output>
@@ -184,6 +175,27 @@
         <button type="button" data-action="delete">Excluir</button>
       </div>
     </li>
+  </template>
+
+  <template id="plate-template">
+    <fieldset class="plate">
+      <legend></legend>
+      <div class="dimensions">
+        <label>Horas
+          <input data-field="hours" type="number" inputmode="numeric" min="0" step="any" placeholder="ex.: 3">
+        </label>
+        <label>Minutos
+          <input data-field="minutes" type="number" inputmode="numeric" min="0" step="any" placeholder="ex.: 30">
+        </label>
+      </div>
+      <h4>Filamentos usados</h4>
+      <div data-field="rows"></div>
+      <button type="button" class="add-row" data-action="add-row">+ Adicionar filamento</button>
+      <div class="row-footer plate-footer">
+        <span data-field="plate-summary">Custo da placa: <strong data-field="plate-cost">–</strong></span>
+        <button type="button" data-action="remove-plate">Remover placa</button>
+      </div>
+    </fieldset>
   </template>
 
   <template id="row-template">

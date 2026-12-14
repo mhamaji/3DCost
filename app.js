@@ -74,7 +74,34 @@ function isAlternative(item) {
     && Number.isFinite(item.cost) && item.cost >= 0;
 }
 
-// The costs are stored as they were when the estimate was saved.
+function isItem(row) {
+  return Boolean(row) && typeof row.filamentId === 'string'
+    && typeof row.filamentName === 'string' && Number.isFinite(row.grams) && row.grams >= 0
+    // Estimates saved before alternatives existed don't have them.
+    && (row.alternatives === undefined
+      || (Array.isArray(row.alternatives) && row.alternatives.every(isAlternative)));
+}
+
+function isPlate(plate) {
+  return Boolean(plate) && Number.isFinite(plate.minutes) && plate.minutes >= 0
+    && Array.isArray(plate.items) && plate.items.length > 0 && plate.items.every(isItem);
+}
+
+// Estimates saved before plates existed keep their items and print time at the
+// top level: they become a single plate.
+function normalizeEstimate(item) {
+  if (!item || item.plates !== undefined || !Array.isArray(item.items)) return item;
+  const { items, ...rest } = item;
+  return { ...rest, plates: [{ minutes: item.minutes ?? 0, items }] };
+}
+
+// Every item of every plate, in order.
+function estimateItems(saved) {
+  return saved.plates.flatMap((plate) => plate.items);
+}
+
+// The costs are stored as they were when the estimate was saved. `minutes` is
+// the print time of all plates together.
 function isEstimate(item) {
   return Boolean(item) && typeof item.id === 'string'
     && typeof item.model === 'string' && item.model !== ''
@@ -85,19 +112,14 @@ function isEstimate(item) {
     && [item.cost, item.scaledCost, item.portionCost, item.grams].every((n) => Number.isFinite(n) && n >= 0)
     // Estimates saved before print time existed don't have these two.
     && [item.minutes ?? 0, item.energyCost ?? 0].every((n) => Number.isFinite(n) && n >= 0)
-    && Array.isArray(item.items) && item.items.length > 0
-    && item.items.every((row) => Boolean(row) && typeof row.filamentId === 'string'
-      && typeof row.filamentName === 'string' && Number.isFinite(row.grams) && row.grams >= 0
-      // Estimates saved before alternatives existed don't have them.
-      && (row.alternatives === undefined
-        || (Array.isArray(row.alternatives) && row.alternatives.every(isAlternative))));
+    && Array.isArray(item.plates) && item.plates.length > 0 && item.plates.every(isPlate);
 }
 
 // Ignores missing or corrupted data instead of breaking the calculator.
-function parseList(json, isValid) {
+function parseList(json, isValid, normalize = (item) => item) {
   try {
     const list = JSON.parse(json);
-    return Array.isArray(list) ? list.filter(isValid) : [];
+    return Array.isArray(list) ? list.map(normalize).filter(isValid) : [];
   } catch {
     return [];
   }
@@ -111,13 +133,16 @@ function upsert(list, item) {
 }
 
 const CSV_COLUMNS = [
-  'tipo', 'id', 'estimativa_id', 'item', 'alternativa', 'nome', 'filamento_id',
+  'tipo', 'id', 'estimativa_id', 'placa', 'item', 'alternativa', 'nome', 'filamento_id',
   'preco_carretel', 'peso_carretel_g', 'largura_mm', 'comprimento_mm', 'altura_mm',
   'tempo_min', 'porcentagem', 'gramas', 'custo_total', 'custo_escala',
   'custo_porcentagem', 'custo_energia', 'preco_kwh', 'potencia_w',
 ];
+// Backups made before plates existed don't have these columns.
+const OPTIONAL_CSV_COLUMNS = ['placa'];
 
-// One row per record; items and alternatives point back to their estimate.
+// One row per record; plates, items and alternatives point back to their
+// estimate. Items are numbered across the whole estimate and name their plate.
 function toCsvRecords({ energy, filaments, estimates }) {
   const records = [{ tipo: 'energia', preco_kwh: energy.kwhPrice, potencia_w: energy.watts }];
   filaments.forEach(({ id, name, price, weight }) => {
@@ -139,20 +164,26 @@ function toCsvRecords({ energy, filaments, estimates }) {
       custo_porcentagem: saved.portionCost,
       custo_energia: saved.energyCost,
     });
-    saved.items.forEach((item, index) => {
-      const base = { estimativa_id: saved.id, item: index + 1 };
-      records.push({
-        ...base, tipo: 'item', nome: item.filamentName, filamento_id: item.filamentId, gramas: item.grams,
-      });
-      (item.alternatives ?? []).forEach((alternative, altIndex) => {
+    let itemNumber = 0;
+    saved.plates.forEach((plate, plateIndex) => {
+      const placa = plateIndex + 1;
+      records.push({ tipo: 'placa', estimativa_id: saved.id, placa, tempo_min: plate.minutes });
+      plate.items.forEach((item) => {
+        itemNumber += 1;
+        const base = { estimativa_id: saved.id, placa, item: itemNumber };
         records.push({
-          ...base,
-          tipo: 'alternativa',
-          alternativa: altIndex + 1,
-          nome: alternative.filamentName,
-          filamento_id: alternative.filamentId,
-          gramas: alternative.grams,
-          custo_total: alternative.cost,
+          ...base, tipo: 'item', nome: item.filamentName, filamento_id: item.filamentId, gramas: item.grams,
+        });
+        (item.alternatives ?? []).forEach((alternative, altIndex) => {
+          records.push({
+            ...base,
+            tipo: 'alternativa',
+            alternativa: altIndex + 1,
+            nome: alternative.filamentName,
+            filamento_id: alternative.filamentId,
+            gramas: alternative.grams,
+            custo_total: alternative.cost,
+          });
         });
       });
     });
@@ -204,7 +235,8 @@ function parseCsv(text) {
 // backup is never partially imported.
 function fromCsv(text) {
   const [header = [], ...rows] = parseCsv(text);
-  if (!CSV_COLUMNS.every((column) => header.includes(column))) {
+  const required = CSV_COLUMNS.filter((column) => !OPTIONAL_CSV_COLUMNS.includes(column));
+  if (!required.every((column) => header.includes(column))) {
     throw new Error('O arquivo não é um backup do 3DCost.');
   }
 
@@ -213,13 +245,14 @@ function fromCsv(text) {
   const estimates = new Map();
   const filamentIds = new Set();
   const itemsOf = new Map();
+  const platesOf = new Map();
   const alternatives = [];
 
   rows.forEach((cells, index) => {
     const record = Object.fromEntries(header.map((column, i) => [column, cells[i] ?? '']));
     const fail = (reason) => { throw new Error(`Registro ${index + 2}: ${reason}.`); };
     const num = (column) => {
-      const value = record[column].trim().replace(',', '.');
+      const value = (record[column] ?? '').trim().replace(',', '.');
       if (value === '') return null;
       if (!/^\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value)) fail(`valor inválido em "${column}"`);
       return Number(value);
@@ -248,7 +281,7 @@ function fromCsv(text) {
         percent: num('porcentagem'),
         minutes: num('tempo_min'),
         energyCost: num('custo_energia'),
-        items: [],
+        plates: [],
         grams: num('gramas'),
         cost: num('custo_total'),
         scaledCost: num('custo_escala'),
@@ -266,9 +299,16 @@ function fromCsv(text) {
       } else {
         const items = itemsOf.get(record.estimativa_id) ?? new Map();
         if (items.has(order)) fail('item repetido');
-        items.set(order, { fail, value: { ...part, alternatives: [] } });
+        items.set(order, { fail, plate: num('placa') ?? 1, value: { ...part, alternatives: [] } });
         itemsOf.set(record.estimativa_id, items);
       }
+    } else if (record.tipo === 'placa') {
+      const order = num('placa');
+      if (!record.estimativa_id || order === null) fail('placa incompleta');
+      const plates = platesOf.get(record.estimativa_id) ?? new Map();
+      if (plates.has(order)) fail('placa repetida');
+      plates.set(order, { fail, minutes: num('tempo_min') ?? 0 });
+      platesOf.set(record.estimativa_id, plates);
     } else {
       fail(`tipo desconhecido "${record.tipo}"`);
     }
@@ -280,10 +320,23 @@ function fromCsv(text) {
     if (!item) fail('alternativa sem item');
     item.value.alternatives.push(value);
   });
+  platesOf.forEach((plates, estimateId) => {
+    if (!estimates.has(estimateId)) plates.values().next().value.fail('placa sem estimativa');
+  });
   itemsOf.forEach((items, estimateId) => {
     const sorted = [...items].sort(([a], [b]) => a - b).map(([, item]) => item);
     if (!estimates.has(estimateId)) sorted[0].fail('item sem estimativa');
-    estimates.get(estimateId).items = sorted.map(({ value }) => value);
+    const saved = estimates.get(estimateId);
+    const plateRecords = platesOf.get(estimateId);
+    const plateNumbers = [...new Set([...sorted.map(({ plate }) => plate), ...(plateRecords?.keys() ?? [])])]
+      .sort((a, b) => a - b);
+    saved.plates = plateNumbers.map((number) => {
+      const plateItems = sorted.filter(({ plate }) => plate === number);
+      if (plateItems.length === 0) plateRecords.get(number).fail('placa sem itens');
+      // Backups made before plates existed only have the estimate's print time.
+      const minutes = plateRecords ? (plateRecords.get(number)?.minutes ?? 0) : (saved.minutes ?? 0);
+      return { minutes, items: plateItems.map(({ value }) => value) };
+    });
   });
   estimates.forEach((saved) => {
     if (!isEstimate(saved)) throw new Error(`Estimativa inválida ou incompleta: "${saved.model}".`);
@@ -297,7 +350,7 @@ if (typeof document !== 'undefined') {
 
   const filamentForm = byId('filament-form');
   const estimateForm = byId('estimate-form');
-  const rowsContainer = byId('rows');
+  const platesContainer = byId('plates');
   const status = byId('status');
   const estimateStatus = byId('estimate-status');
   const { filament: select, name: nameInput, price: priceInput, weight: weightInput } = filamentForm.elements;
@@ -317,7 +370,13 @@ if (typeof document !== 'undefined') {
     }
   };
   const load = () => read(STORAGE_KEY, isFilament);
-  const loadEstimates = () => read(ESTIMATES_KEY, isEstimate);
+  const loadEstimates = () => {
+    try {
+      return parseList(localStorage.getItem(ESTIMATES_KEY), isEstimate, normalizeEstimate);
+    } catch {
+      return [];
+    }
+  };
 
   const write = (key, list, statusElement) => {
     try {
@@ -371,13 +430,16 @@ if (typeof document !== 'undefined') {
   let currentEstimateId = null;
   let dirty = false;
 
-  const getRows = () => [...rowsContainer.children];
+  const getPlates = () => [...platesContainer.children];
+  const getPlateRows = (plate) => [...field(plate, 'rows').children];
+  // Rows of every plate, in order. Alternatives are priced against this list.
+  const getRows = () => getPlates().flatMap(getPlateRows);
 
   const getAlternatives = (row) => [...field(row, 'alternatives').children];
 
-  const readRows = () => {
+  const readRows = (rowElements = getRows()) => {
     const list = load();
-    return getRows().map((row) => ({
+    return rowElements.map((row) => ({
       filament: list.find(({ id }) => id === field(row, 'filament').value),
       grams: field(row, 'grams').valueAsNumber,
       alternatives: getAlternatives(row).map((alternative) => ({
@@ -392,13 +454,14 @@ if (typeof document !== 'undefined') {
     if (input.value === '' && !input.validity.badInput) return 0;
     return input.valueAsNumber >= 0 ? input.valueAsNumber : NaN;
   };
-  const readMinutes = () => (
-    readTime(estimateForm.elements.hours) * 60 + readTime(estimateForm.elements.minutes)
+  const readPlateMinutes = (plate) => (
+    readTime(field(plate, 'hours')) * 60 + readTime(field(plate, 'minutes'))
   );
+  // Energy grows linearly with time, so the plates can share one total.
+  const readMinutes = () => getPlates().reduce((sum, plate) => sum + readPlateMinutes(plate), 0);
 
-  const calculate = (rows) => {
+  const calculate = (rows, minutes = readMinutes()) => {
     const percent = estimateForm.elements.scale.valueAsNumber;
-    const minutes = readMinutes();
     const energy = energyCost(minutes, wattsInput.valueAsNumber, kwhInput.valueAsNumber);
     // Print time is assumed to change in proportion to the filament used.
     const price = (toGrams) => addEnergy(estimate(rows, toGrams), energy === null ? null : toGrams(energy));
@@ -470,6 +533,10 @@ if (typeof document !== 'undefined') {
         field(element, 'alt-cost').textContent = describeAlternative(rows, index, rows[index].alternatives[altIndex]);
       });
     });
+    getPlates().forEach((plate) => {
+      const { total } = calculate(readRows(getPlateRows(plate)), readPlateMinutes(plate));
+      field(plate, 'plate-cost').textContent = formatCost(total);
+    });
 
     const { percent, minutes, energy, total, scaled, portion } = calculate(rows);
     byId('result').textContent = formatCost(total);
@@ -485,23 +552,37 @@ if (typeof document !== 'undefined') {
   };
 
   const refreshRows = () => {
-    const rows = getRows();
-    rows.forEach((row, index) => {
-      const rowSelect = field(row, 'filament');
-      renderOptions(rowSelect, 'Selecione um filamento', rowSelect.value);
-      getAlternatives(row).forEach((alternative) => {
-        const altSelect = field(alternative, 'alt-filament');
-        renderOptions(altSelect, 'Selecione um filamento', altSelect.value);
+    const plates = getPlates();
+    plates.forEach((plate, plateIndex) => {
+      plate.querySelector('legend').textContent = `Placa ${plateIndex + 1}`;
+      plate.querySelector('[data-action="remove-plate"]').disabled = plates.length === 1;
+      // A single plate's cost is already the total.
+      field(plate, 'plate-summary').hidden = plates.length === 1;
+      const rows = getPlateRows(plate);
+      rows.forEach((row, index) => {
+        const rowSelect = field(row, 'filament');
+        renderOptions(rowSelect, 'Selecione um filamento', rowSelect.value);
+        getAlternatives(row).forEach((alternative) => {
+          const altSelect = field(alternative, 'alt-filament');
+          renderOptions(altSelect, 'Selecione um filamento', altSelect.value);
+        });
+        row.querySelector('legend').textContent = `Item ${index + 1}`;
+        row.querySelector('[data-action="remove-row"]').disabled = rows.length === 1;
       });
-      row.querySelector('legend').textContent = `Item ${index + 1}`;
-      row.querySelector('[data-action="remove-row"]').disabled = rows.length === 1;
     });
     updateEstimate();
   };
 
-  const addRow = () => {
-    rowsContainer.append(byId('row-template').content.cloneNode(true));
+  const addRow = (plate) => {
+    field(plate, 'rows').append(byId('row-template').content.cloneNode(true));
     refreshRows();
+    return field(plate, 'rows').lastElementChild;
+  };
+
+  // Starts empty: callers add its rows.
+  const addPlate = () => {
+    platesContainer.append(byId('plate-template').content.cloneNode(true));
+    return platesContainer.lastElementChild;
   };
 
   const addAlternative = (row) => {
@@ -510,27 +591,36 @@ if (typeof document !== 'undefined') {
     return field(row, 'alternatives').lastElementChild;
   };
 
-  byId('add-row').addEventListener('click', () => {
+  byId('add-plate').addEventListener('click', () => {
     dirty = true;
-    addRow();
-    field(rowsContainer.lastElementChild, 'filament').focus();
+    const plate = addPlate();
+    addRow(plate);
+    field(plate, 'hours').focus();
   });
 
-  rowsContainer.addEventListener('click', (event) => {
+  platesContainer.addEventListener('click', (event) => {
     const button = event.target.closest('[data-action]');
     if (!button) return;
     dirty = true;
+    const plate = button.closest('.plate');
     const row = button.closest('.row');
-    if (button.dataset.action === 'add-alternative') {
+    const { action } = button.dataset;
+    if (action === 'add-alternative') {
       field(addAlternative(row), 'alt-filament').focus();
-    } else if (button.dataset.action === 'remove-alternative') {
+    } else if (action === 'remove-alternative') {
       button.closest('.alternative').remove();
       refreshRows();
       row.querySelector('[data-action="add-alternative"]').focus();
-    } else {
+    } else if (action === 'remove-row') {
       row.remove();
       refreshRows();
-      byId('add-row').focus();
+      plate.querySelector('[data-action="add-row"]').focus();
+    } else if (action === 'add-row') {
+      field(addRow(plate), 'filament').focus();
+    } else if (action === 'remove-plate') {
+      plate.remove();
+      refreshRows();
+      byId('add-plate').focus();
     }
   });
 
@@ -564,37 +654,42 @@ if (typeof document !== 'undefined') {
   };
 
   const showEstimate = (saved) => {
-    const { model, width, modelLength, modelHeight, scale, hours, minutes } = estimateForm.elements;
+    const { model, width, modelLength, modelHeight, scale } = estimateForm.elements;
     model.value = saved?.model ?? '';
     width.value = saved?.width ?? '';
     modelLength.value = saved?.length ?? '';
     modelHeight.value = saved?.height ?? '';
-    hours.value = saved?.minutes ? Math.floor(saved.minutes / 60) : '';
-    minutes.value = saved?.minutes ? saved.minutes % 60 : '';
     scale.value = saved?.percent ?? 100;
 
-    rowsContainer.replaceChildren();
-    (saved?.items ?? [null]).forEach((item) => {
-      addRow();
-      if (!item) return;
-      const row = rowsContainer.lastElementChild;
-      const rowSelect = field(row, 'filament');
-      rowSelect.value = findFilament(item.filamentId) ? item.filamentId : '';
-      field(row, 'grams').value = item.grams;
-      (item.alternatives ?? []).forEach(({ filamentId, grams }) => {
-        const alternative = addAlternative(row);
-        field(alternative, 'alt-filament').value = findFilament(filamentId) ? filamentId : '';
-        field(alternative, 'alt-grams').value = grams ?? '';
+    platesContainer.replaceChildren();
+    (saved?.plates ?? [{ minutes: 0, items: [null] }]).forEach(({ minutes, items }) => {
+      const plate = addPlate();
+      field(plate, 'hours').value = minutes ? Math.floor(minutes / 60) : '';
+      field(plate, 'minutes').value = minutes ? minutes % 60 : '';
+      items.forEach((item) => {
+        const row = addRow(plate);
+        if (!item) return;
+        const rowSelect = field(row, 'filament');
+        rowSelect.value = findFilament(item.filamentId) ? item.filamentId : '';
+        field(row, 'grams').value = item.grams;
+        (item.alternatives ?? []).forEach(({ filamentId, grams }) => {
+          const alternative = addAlternative(row);
+          field(alternative, 'alt-filament').value = findFilament(filamentId) ? filamentId : '';
+          field(alternative, 'alt-grams').value = grams ?? '';
+        });
       });
     });
-    updateEstimate();
+    refreshRows();
     setCurrentEstimate(saved);
   };
 
-  const describeEstimate = ({ width, length, height = null, grams, items, percent, scaledCost, portionCost, minutes, energyCost }) => {
+  const describeEstimate = (saved) => {
+    const { width, length, height = null, grams, plates, percent, scaledCost, portionCost, minutes, energyCost } = saved;
+    const items = estimateItems(saved);
     const lines = [];
     const dimensions = formatDimensions([width, length, height]);
     if (dimensions) lines.push(dimensions);
+    if (plates.length > 1) lines.push(`${plates.length} placas`);
     lines.push(`${number.format(grams)} g: ${items.map((item) => item.filamentName).join(', ')}`);
     if (minutes > 0) {
       const time = `${Math.floor(minutes / 60)}h ${number.format(minutes % 60)}min`;
@@ -657,16 +752,7 @@ if (typeof document !== 'undefined') {
       return;
     }
 
-    const saved = {
-      id: currentEstimateId ?? newId(),
-      model,
-      width,
-      length,
-      height,
-      percent,
-      minutes,
-      energyCost: total.energy,
-      items: rows.map(({ filament, grams }, index) => ({
+    const items = rows.map(({ filament, grams }, index) => ({
         filamentId: filament.id,
         filamentName: filament.name,
         grams,
@@ -676,7 +762,24 @@ if (typeof document !== 'undefined') {
           grams: alternative.grams,
           cost: alternative.total.cost,
         })),
-      })),
+      }));
+    let firstItem = 0;
+    const plates = getPlates().map((plate) => {
+      const count = getPlateRows(plate).length;
+      firstItem += count;
+      return { minutes: readPlateMinutes(plate), items: items.slice(firstItem - count, firstItem) };
+    });
+
+    const saved = {
+      id: currentEstimateId ?? newId(),
+      model,
+      width,
+      length,
+      height,
+      percent,
+      minutes,
+      energyCost: total.energy,
+      plates,
       grams: total.grams,
       cost: total.cost,
       scaledCost: scaled.cost,
@@ -704,7 +807,7 @@ if (typeof document !== 'undefined') {
     if (button.dataset.action === 'open') {
       if (!confirmDiscard()) return;
       showEstimate(saved);
-      const missing = saved.items
+      const missing = estimateItems(saved)
         .flatMap((item) => [item, ...(item.alternatives ?? [])])
         .filter(({ filamentId }) => !findFilament(filamentId));
       const total = calculate(readRows()).total;
@@ -908,4 +1011,4 @@ if (typeof document !== 'undefined') {
   showEstimate(null);
 }
 
-if (typeof module !== 'undefined') module.exports = { filamentCost, scaledGrams, portionGrams, energyCost, addEnergy, estimate, withAlternative, parseList, isFilament, isEstimate, upsert, toCsvRecords, toCsv, fromCsv };
+if (typeof module !== 'undefined') module.exports = { filamentCost, scaledGrams, portionGrams, energyCost, addEnergy, estimate, withAlternative, parseList, isFilament, isEstimate, normalizeEstimate, estimateItems, upsert, toCsvRecords, toCsv, fromCsv };
